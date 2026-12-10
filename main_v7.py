@@ -12,7 +12,7 @@ from main_v3 import plan as automatic_plan
 import trader_diagnostic as t
 app=FastAPI(title='Demo basket V7')
 lock=Lock(); stop=Event(); cancel=Event()
-file=Path(__file__).with_name('v4_active.json')
+file = Path(os.getenv("APP_DATA_DIR", str(Path(__file__).parent))) / "v4_active.json"
 state={'status':'RECOVERY_REQUIRED' if file.exists() else 'IDLE'}
 class Config(BaseConfig):
     mode:Literal["auto","manual"]="auto"
