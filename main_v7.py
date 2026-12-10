@@ -186,3 +186,52 @@ def reconcile(req:Request):
         if not clean(snap(connect())): raise HTTPException(409,'Account not empty; manually close/cancel first')
         file.unlink(missing_ok=True); state.clear(); state.update(status='IDLE')
     return {'status':'IDLE'}
+# Cloud dashboard security
+import secrets
+from fastapi.responses import JSONResponse
+
+@app.middleware("http")
+async def dashboard_security(request, call_next):
+    import base64
+
+    username = os.getenv("APP_USERNAME")
+    password = os.getenv("APP_PASSWORD")
+
+    if not username or not password:
+        return JSONResponse(
+            {"detail": "Dashboard security not configured"},
+            status_code=503
+        )
+
+    auth = request.headers.get("authorization", "")
+    valid = False
+
+    if auth.startswith("Basic "):
+        try:
+            supplied = base64.b64decode(
+                auth[6:], validate=True
+            )
+            expected = f"{username}:{password}".encode()
+            valid = secrets.compare_digest(supplied, expected)
+        except Exception:
+            pass
+
+    if not valid:
+        return JSONResponse(
+            {"detail": "Login required"},
+            status_code=401,
+            headers={"WWW-Authenticate": 'Basic realm="Trading Dashboard"'}
+        )
+
+    response = await call_next(request)
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+def guard(req):
+    origin = os.getenv("APP_ORIGIN", "").rstrip("/")
+    if not origin.startswith("https://"):
+        raise HTTPException(503, "Secure domain not configured")
+
+    if req.headers.get("origin") != origin:
+        raise HTTPException(403, "Unauthorized origin")
