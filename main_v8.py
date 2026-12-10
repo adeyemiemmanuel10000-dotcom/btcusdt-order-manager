@@ -101,3 +101,19 @@ def inspect_instrument(c:Selection,req:Request):
             return {'account':c.account,'instrument':c.instrument,'conditions':conditions,'quote':tick,'trading_enabled':False}
         except Exception:
             raise HTTPException(502,'Instrument inspection failed; check symbol and market availability') from None
+
+# Preserve V7 routes and authentication; replace only the landing page.
+@app.get('/demo', response_class=HTMLResponse)
+def demo_page():
+    return demo.home().replace('<h2>','<a href="/">← Switch account</a><h2>',1)
+
+@app.get('/live', response_class=HTMLResponse)
+def live_page():
+    return Path(__file__).with_name('index_live.html').read_text(encoding='utf8')
+
+def account_home():
+    return Path(__file__).with_name('index_v8.html').read_text(encoding='utf8')
+
+for route in app.routes:
+    if getattr(route,'path',None)=='/' and 'GET' in getattr(route,'methods',set()):
+        route.dependant.call=account_home
