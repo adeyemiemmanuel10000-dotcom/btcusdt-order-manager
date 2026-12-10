@@ -172,5 +172,5 @@ def live_preview(c:LivePreview, req:Request):
     try:
         rows=preview_rows(c,d['quote'],d['conditions'])
     except (ValueError, ArithmeticError, KeyError, TypeError) as e:
-        raise HTTPException(422,'Cannot calculate preview: check quote, price precision and entry fields') from None
+        raise HTTPException(422,str(e) if isinstance(e,ValueError) else 'Cannot calculate preview: check quote, price precision and entry fields') from None
     return {'account':'live','instrument':c.instrument,'trading_enabled':False,'quote':d['quote'],'rows':rows,'total_volume':str(sum(Decimal(r['volume']) for r in rows)), 'sl':str(c.sl),'tp':str(c.tp)}
