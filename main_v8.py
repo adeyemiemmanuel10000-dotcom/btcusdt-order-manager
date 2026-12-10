@@ -117,3 +117,60 @@ def account_home():
 for route in app.routes:
     if getattr(route,'path',None)=='/' and 'GET' in getattr(route,'methods',set()):
         route.dependant.call=account_home
+
+
+# Phase 4: indicative calculations only; no order-writing calls.
+from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR
+
+class LivePreview(Selection):
+    account: Literal['live'] = 'live'
+    mode: Literal['auto','manual'] = 'auto'
+    distance: Decimal | None = Field(default=None, gt=0, le=100000000)
+    buy_start: Decimal | None = Field(default=None, gt=0, le=100000000)
+    sell_start: Decimal | None = Field(default=None, gt=0, le=100000000)
+    spacing: Decimal = Field(gt=0, le=100000000)
+    count: int = Field(ge=1, le=10)
+    sl: Decimal = Field(gt=0, le=10000)
+    tp: Decimal = Field(gt=0, le=10000)
+
+def preview_rows(c, quote_data, conditions):
+    if not quote_data or quote_data.get('instrument') != c.instrument:
+        raise ValueError('No matching quote available')
+    if not isinstance(conditions, dict) or conditions.get('instrument') != c.instrument:
+        raise ValueError('No matching trading conditions')
+    digits = int(conditions['point_digits'])
+    if not 0 <= digits <= 10:
+        raise ValueError('Unsupported price precision')
+    unit = Decimal(1).scaleb(-digits)
+    bid, ask = (Decimal(str(quote_data[k])) for k in ('bid','ask'))
+    if not bid.is_finite() or not ask.is_finite() or not 0 < bid <= ask:
+        raise ValueError('Invalid quote')
+    if c.spacing < unit:
+        raise ValueError('Spacing must be at least one displayed price point')
+    if c.mode == 'auto':
+        if c.distance is None or c.distance < unit:
+            raise ValueError('Enter distance of at least one displayed price point')
+        buy, sell = ask+c.distance, bid-c.distance
+    else:
+        buy, sell = c.buy_start, c.sell_start
+        if buy is None or sell is None or buy <= ask or sell >= bid:
+            raise ValueError('Buy Stop must be above Ask and Sell Stop below Bid')
+    rows=[]
+    for i in range(c.count):
+        volume=Decimal('.01')*2**(i//2)
+        for side, price, rounding in [('Buy Stop',buy+i*c.spacing,ROUND_CEILING),('Sell Stop',sell-i*c.spacing,ROUND_FLOOR)]:
+            price=price.quantize(unit,rounding=rounding)
+            if price <= 0 or (side=='Buy Stop' and price<=ask) or (side=='Sell Stop' and price>=bid):
+                raise ValueError('Invalid calculated entry price')
+            rows.append({'side':side,'price':str(price),'volume':str(volume)})
+    return rows
+
+@app.post('/v8/live-preview')
+def live_preview(c:LivePreview, req:Request):
+    demo.guard(req)
+    d=inspect_instrument(c,req)
+    try:
+        rows=preview_rows(c,d['quote'],d['conditions'])
+    except (ValueError, ArithmeticError, KeyError, TypeError) as e:
+        raise HTTPException(422,'Cannot calculate preview: check quote, price precision and entry fields') from None
+    return {'account':'live','instrument':c.instrument,'trading_enabled':False,'quote':d['quote'],'rows':rows,'total_volume':str(sum(Decimal(r['volume']) for r in rows)), 'sl':str(c.sl),'tp':str(c.tp)}
