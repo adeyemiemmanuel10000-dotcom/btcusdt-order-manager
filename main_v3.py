@@ -1,3 +1,4 @@
+from lot_sizing import Multiplier, lot_size, validate_volumes
 from pathlib import Path
 from decimal import Decimal, ROUND_HALF_UP
 from threading import Lock
@@ -49,6 +50,7 @@ def write(c,method,path,data=None):
     record(out); return out
 
 class Config(BaseModel):
+    multiplier: Multiplier = 1
     distance: Decimal=Field(ge=10,le=10000)
     spacing: Decimal=Field(ge=Decimal('.01'),le=1000)
     count:int=Field(ge=1,le=10)
@@ -58,7 +60,7 @@ class Config(BaseModel):
 def plan(c,q):
     rows=[]
     for i in range(c.count):
-        v=Decimal('.01')*2**(i//2)
+        v=lot_size(i,c.multiplier)
         for side,price in [('buy',Decimal(str(q['ask']))+c.distance+i*c.spacing),('sell',Decimal(str(q['bid']))-c.distance-i*c.spacing)]:
             price=price.quantize(Decimal('.01'),rounding=ROUND_HALF_UP)
             if price<=0: raise ValueError('Invalid price')

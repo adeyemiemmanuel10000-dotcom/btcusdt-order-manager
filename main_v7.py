@@ -1,3 +1,4 @@
+from lot_sizing import Multiplier, lot_size, validate_volumes
 from main_v3 import connect as discover, stream, write as raw_write, plan, Config as BaseConfig
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse
@@ -32,7 +33,15 @@ def plan(c,q):
         for side,price in [('buy',c.buy_start+i*c.spacing),('sell',c.sell_start-i*c.spacing)]:
             price=price.quantize(Decimal('.01'),rounding=ROUND_HALF_UP)
             if price<=0 or (side=='buy' and price<=ask) or (side=='sell' and price>=bid): raise ValueError('Invalid manual stop price')
-            rows.append(dict(instrument='BTCUSDT',side=side,type='stop',volume=str(Decimal('.01')*2**(i//2)),price=str(price)))
+            rows.append(dict(instrument='BTCUSDT',side=side,type='stop',volume=str(lot_size(i,c.multiplier)),price=str(price)))
+    return rows
+
+def validated_plan(c,q,x):
+    rows=plan(c,q)
+    a,k,p,h=x
+    pace("configuration",.6)
+    conditions=t.get_json(h,f"/v1/configuration/accounts/{a}/instruments/BTCUSDT/conditions",k,p)
+    validate_volumes(rows,conditions)
     return rows
 
 def guard(req):
@@ -85,7 +94,7 @@ def worker(c):
     try:
         update(stage='Connecting'); x=connect(); update(stage='Reading account'); s=snap(x)
         if not clean(s): raise ValueError('Account must have no orders or positions')
-        base=Decimal(s['account_state']['equity']); update(stage='Reading quote',baseline=str(base)); q=stream(x,'ticks','ticks'); update(stage='Planning orders'); rows=plan(c,q)
+        base=Decimal(s['account_state']['equity']); update(stage='Reading quote',baseline=str(base)); q=stream(x,'ticks','ticks'); update(stage='Planning orders'); rows=validated_plan(c,q,x)
         estimate=sum(Decimal(r['price'])*Decimal(r['volume']) for r in rows)*Decimal('.01')
         if base<=0: raise ValueError('Account equity must be positive')
         update(estimated_margin=str(estimate),planned=len(rows))
@@ -161,7 +170,7 @@ def status():
 def preview(c:Config,req:Request):
     guard(req)
     try:
-        x=connect(); q=stream(x,'ticks','ticks'); return {'quote':q,'orders':plan(c,q)}
+        x=connect(); q=stream(x,'ticks','ticks'); return {'quote':q,'orders':validated_plan(c,q,x)}
     except ValueError as e: raise HTTPException(400,str(e))
     except Exception: raise HTTPException(502,'Quote or connection failed')
 @app.post('/place')

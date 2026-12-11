@@ -1,3 +1,4 @@
+from lot_sizing import Multiplier, lot_size, validate_volumes
 """V8 phase 1: existing demo engine plus isolated read-only live diagnostics."""
 import re
 from threading import Lock
@@ -123,6 +124,7 @@ for route in app.routes:
 from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR
 
 class LivePreview(Selection):
+    multiplier: Multiplier = 1
     account: Literal['live'] = 'live'
     mode: Literal['auto','manual'] = 'auto'
     distance: Decimal | None = Field(default=None, gt=0, le=100000000)
@@ -157,12 +159,13 @@ def preview_rows(c, quote_data, conditions):
             raise ValueError('Buy Stop must be above Ask and Sell Stop below Bid')
     rows=[]
     for i in range(c.count):
-        volume=Decimal('.01')*2**(i//2)
+        volume=lot_size(i,c.multiplier)
         for side, price, rounding in [('Buy Stop',buy+i*c.spacing,ROUND_CEILING),('Sell Stop',sell-i*c.spacing,ROUND_FLOOR)]:
             price=price.quantize(unit,rounding=rounding)
             if price <= 0 or (side=='Buy Stop' and price<=ask) or (side=='Sell Stop' and price>=bid):
                 raise ValueError('Invalid calculated entry price')
             rows.append({'side':side,'price':str(price),'volume':str(volume)})
+    validate_volumes(rows, conditions)
     return rows
 
 @app.post('/v8/live-preview')
