@@ -80,8 +80,8 @@ def instruments(c:Selection,req:Request):
             raise HTTPException(502,'Instrument list unavailable') from None
 
 @app.post('/v8/inspect')
-def inspect_instrument(c:Selection,req:Request):
-    demo.guard(req)
+def inspect_instrument(c:Selection,req:Request, internal:bool=False):
+    demo.guard(req) if req is not None else None
     with live_lock:
         try:
             a,k,p,h=selected_connection(c.account)
@@ -174,3 +174,21 @@ def live_preview(c:LivePreview, req:Request):
     except (ValueError, ArithmeticError, KeyError, TypeError) as e:
         raise HTTPException(422,str(e) if isinstance(e,ValueError) else 'Cannot calculate preview: check quote, price precision and entry fields') from None
     return {'account':'live','instrument':c.instrument,'trading_enabled':False,'quote':d['quote'],'rows':rows,'total_volume':str(sum(Decimal(r['volume']) for r in rows)), 'sl':str(c.sl),'tp':str(c.tp)}
+
+import live_engine as engine
+class LivePlace(LivePreview):
+    confirm: bool=False
+@app.get('/v8/live-status')
+def live_status(): return engine.status()
+@app.post('/v8/live-place')
+def live_place(c:LivePlace,req:Request):
+    demo.guard(req); return engine.start(c)
+@app.post('/v8/live-close')
+def live_close(req:Request):
+    demo.guard(req); return engine.command('close')
+@app.post('/v8/live-cancel')
+def live_cancel(req:Request):
+    demo.guard(req); return engine.command('cancel')
+@app.post('/v8/live-reconcile')
+def live_reconcile(req:Request):
+    demo.guard(req); return engine.reconcile()
