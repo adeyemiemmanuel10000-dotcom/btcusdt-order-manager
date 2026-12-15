@@ -16,7 +16,10 @@ lock=Lock(); stop=Event(); cancel=Event()
 file = Path(os.getenv("APP_DATA_DIR", str(Path(__file__).parent))) / "v4_active.json"
 state={'status':'RECOVERY_REQUIRED' if file.exists() else 'IDLE'}
 class Config(BaseConfig):
-    instrument: str = Field(default='BTCUSDT', pattern=r'^[A-Za-z0-9_.-]{1,40}["auto","manual"]="auto"
+    instrument: str = Field(default='BTCUSDT', pattern=r'^[A-Za-z0-9_.-]{1,40}$')
+    distance: Decimal|None = Field(default=None, gt=0, le=100000000)
+    spacing: Decimal = Field(gt=0, le=100000000)
+    mode:Literal["auto","manual"]="auto"
     buy_start:Decimal|None=None
     sell_start:Decimal|None=None
     sl:Decimal=Field(gt=0,le=10000)
