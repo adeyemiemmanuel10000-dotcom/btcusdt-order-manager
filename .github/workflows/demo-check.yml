@@ -1,0 +1,31 @@
+name: Demo validation
+on:
+  push:
+    branches: [demo-multi-instrument]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - run: python -m compileall -q .
+      - run: |
+          python - <<'PY'
+          import main_v8
+          import main_v7 as d
+          for symbol, bid, ask, digits, distance in [('EURUSD','1.10000','1.10002',5,'0.001'),('XAUUSD','2600.00','2600.10',2,'1'),('BTCUSDT','50000','50001',2,'100')]:
+              c=d.Config(instrument=symbol,distance=distance,spacing=distance,count=2,sl=5,tp=15)
+              q=dict(instrument=symbol,bid=bid,ask=ask)
+              conditions=dict(instrument=symbol,point_digits=digits,volume_min='0.01',volume_max='100',volume_step='0.01')
+              rows=d.validated_plan(c,q,None,conditions)
+              assert len(rows)==4 and all(r['instrument']==symbol for r in rows)
+          print('Demo planning smoke tests passed')
+          PY
+      - run: |
+          python -c "from pathlib import Path; s=Path('index_v7.html').read_text(); Path('/tmp/demo.js').write_text(s.split('<script>')[1].split('</script>')[0])"
+          node --check /tmp/demo.js
