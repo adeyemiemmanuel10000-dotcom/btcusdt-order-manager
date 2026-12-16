@@ -1,5 +1,5 @@
 from basket_cleanup import settle
-from lot_sizing import Multiplier, lot_size, validate_volumes
+from lot_sizing import Multiplier, calculate_lot, validate_volumes
 from main_v3 import connect as discover, stream, write as raw_write, plan, Config as BaseConfig
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse
@@ -34,7 +34,7 @@ def plan(c,q):
         for side,price in [('buy',c.buy_start+i*c.spacing),('sell',c.sell_start-i*c.spacing)]:
             price=price.quantize(Decimal('.01'),rounding=ROUND_HALF_UP)
             if price<=0 or (side=='buy' and price<=ask) or (side=='sell' and price>=bid): raise ValueError('Invalid manual stop price')
-            rows.append(dict(instrument='BTCUSDT',side=side,type='stop',volume=str(lot_size(i,c.multiplier)),price=str(price)))
+            rows.append(dict(instrument='BTCUSDT',side=side,type='stop',volume=str(calculate_lot(i,c.lot_mode,c.multiplier,c.sniper_level)),price=str(price)))
     return rows
 
 def validated_plan(c,q,x):
