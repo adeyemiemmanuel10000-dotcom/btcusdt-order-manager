@@ -1,4 +1,4 @@
-from lot_sizing import Multiplier, lot_size, validate_volumes
+from lot_sizing import Multiplier, calculate_lot, validate_volumes
 """V8 phase 1: existing demo engine plus isolated read-only live diagnostics."""
 import re
 from threading import Lock
@@ -125,6 +125,8 @@ from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR
 
 class LivePreview(Selection):
     multiplier: Multiplier = 1
+    lot_mode: Literal['normal','sniper'] = 'normal'
+    sniper_level: int = Field(default=1, ge=1, le=20)
     account: Literal['live'] = 'live'
     mode: Literal['auto','manual'] = 'auto'
     distance: Decimal | None = Field(default=None, gt=0, le=100000000)
@@ -159,7 +161,7 @@ def preview_rows(c, quote_data, conditions):
             raise ValueError('Buy Stop must be above Ask and Sell Stop below Bid')
     rows=[]
     for i in range(c.count):
-        volume=lot_size(i,c.multiplier)
+        volume=calculate_lot(i,c.lot_mode,c.multiplier,c.sniper_level)
         for side, price, rounding in [('Buy Stop',buy+i*c.spacing,ROUND_CEILING),('Sell Stop',sell-i*c.spacing,ROUND_FLOOR)]:
             price=price.quantize(unit,rounding=rounding)
             if price <= 0 or (side=='Buy Stop' and price<=ask) or (side=='Sell Stop' and price>=bid):
