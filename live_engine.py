@@ -1,3 +1,4 @@
+from basket_cleanup import settle
 import os, time, json, re, traceback, uuid, urllib.request, urllib.error
 from pathlib import Path
 from decimal import Decimal
@@ -94,23 +95,9 @@ def worker(c):
                 continue
             if stop.is_set() or cancel.is_set():
                 update(status='CLOSING' if stop.is_set() else 'CANCELLING')
-                # Dedicated account only. Never touch a non-BTCUSDT instrument.
-                for o in s['orders']:
-                    if o.get('instrument')!=c.instrument: raise ValueError('Unrelated instrument detected; manual intervention required')
-                    ticket=str(o['order_id']); out=write(x,'DELETE',root+'/orders/'+ticket)
-                    if out['state']!='ACK_ONLY': raise ValueError('Cancellation uncertain; inspect terminal')
-                if stop.is_set():
-                    for p in s['positions']:
-                        if p.get('instrument')!=c.instrument: raise ValueError('Unrelated instrument detected; manual intervention required')
-                        out=write(x,'DELETE',root+'/positions/'+str(p['position_id']))
-                        if out['state']!='ACK_ONLY': raise ValueError('Closure uncertain; inspect terminal')
-                # Do not automatically reissue DELETEs or declare final settlement.
-                update(status='VERIFYING'); time.sleep(2)
-                for _ in range(5):
-                    s=snap(x); check(s,base,c)
-                    if not s['orders'] and (not stop.is_set() or not s['positions']): break
-                    time.sleep(1)
-                if s['orders'] or (stop.is_set() and s['positions']): raise ValueError('Remaining or late orders/positions: inspect terminal immediately')
+                update(status='VERIFYING')
+                s=settle(lambda: snap(x), lambda method,path: write(x,method,path),
+                         root, c.instrument, stop, lambda snapshot: check(snapshot,base,c))
                 if stop.is_set() or not s['positions']:
                     update(status='RECONCILE',reason='Check terminal and acknowledge before starting another batch'); return
                 cancel.clear(); update(status='MONITORING',stage='Monitoring account')
