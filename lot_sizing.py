@@ -12,3 +12,20 @@ def validate_volumes(rows, conditions):
     for r in rows:
         v = Decimal(r['volume'])
         if not lo <= v <= hi or (v-lo)%step: raise ValueError('Volume not supported by instrument')
+
+
+def sniper_lot_size(level):
+    if type(level) is not int or not 1 <= level <= 20:
+        raise ValueError('Sniper level must be between 1 and 20')
+    return Decimal('0.10') * level
+
+
+def calculate_lot(index, mode='normal', multiplier=1, sniper_level=1):
+    if mode == 'normal':
+        return lot_size(index, multiplier)
+    if mode == 'sniper':
+        if not 0 <= index < 10:
+            raise ValueError('Invalid order index')
+        return sniper_lot_size(sniper_level)
+    raise ValueError('Invalid lot mode')
+
