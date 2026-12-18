@@ -20,8 +20,25 @@ function decodeOptions(opts){opts.challenge=from64(opts.challenge);if(opts.user)
 function encodeCredential(c){const r=c.response;const response={clientDataJSON:to64(r.clientDataJSON)};if(r.attestationObject){response.attestationObject=to64(r.attestationObject);if(r.getTransports)response.transports=r.getTransports()}else{response.authenticatorData=to64(r.authenticatorData);response.signature=to64(r.signature);response.userHandle=to64(r.userHandle)}return {id:c.id,rawId:to64(c.rawId),type:c.type,response,clientExtensionResults:c.getClientExtensionResults()}}
 let busy=false;
 async function post(path,body){const r=await fetch(path,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify(body??{})});let d;try{d=await r.json()}catch{throw Error('Server response unavailable. Use your existing password.')}if(!r.ok)throw Error(typeof d.detail==='string'?d.detail:'Request failed');return d}
-async function ceremony(register){if(busy)return;if(!window.PublicKeyCredential||!navigator.credentials){$('status').textContent='Your browser does not support passkeys. Use your existing password.';return}busy=true;const b=$(register?'register':'signin');b.disabled=true;$('status').textContent='Waiting for your phone…';try{const base=register?'/phone/register':'/phone/login';const options=decodeOptions(await post(base+'/options'));const credential=await (register?navigator.credentials.create({publicKey:options}):navigator.credentials.get({publicKey:options}));if(!credential)throw Error('No passkey selected');await post(base+'/verify',encodeCredential(credential));if(register){$('status').textContent='Passkey registered. Tap “Go to phone sign-in” to test it.'}else{location.replace(target)}}catch(e){$('status').textContent=e.name==='NotAllowedError'?'Fingerprint request cancelled, unavailable or timed out. Try again or use your existing password.':e.message}finally{busy=false;b.disabled=false}}
-$('signin').onclick=()=>ceremony(false);$('register').onclick=()=>ceremony(true);
+async function ceremony(register){if(busy)return;if(!window.PublicKeyCredential||!navigator.credentials){$('status').textContent='Your browser does not support passkeys. Use your existing password.';return}busy=true;const b=$(register?'register':'signin');b.disabled=true;$('status').textContent='Waiting for your phone…';try{const base=register?'/phone/register':'/phone/login';const options=decodeOptions(await post(base+'/options'));const credential=await (register?navigator.credentials.create({publicKey:options}):navigator.credentials.get({publicKey:options,mediation:'required'}));if(!credential)throw Error('No passkey selected');await post(base+'/verify',encodeCredential(credential));if(register){$('status').textContent='Passkey registered. Tap “Go to phone sign-in” to test it.'}else{location.replace(target)}}catch(e){$('status').textContent=e.name==='NotAllowedError'?'Fingerprint request cancelled, unavailable or timed out. Try again or use your existing password.':e.message}finally{busy=false;b.disabled=false}}
+let automaticPromptAttempted=false;
+$('signin').onclick=()=>{automaticPromptAttempted=true;return ceremony(false)};
+$('register').onclick=()=>ceremony(true);
 $('logout').onclick=async()=>{if(busy)return;try{await post('/phone/logout');$('status').textContent='Phone session signed out.'}catch(e){$('status').textContent=e.message}};
 $('revoke').onclick=async()=>{if(busy||!confirm('Remove all registered TOM passkeys and sign out phone sessions? Your existing password will still work.'))return;try{await post('/phone/register/revoke');$('status').textContent='Passkeys removed. Your existing password still works.'}catch(e){$('status').textContent=e.message}};
+// Auto-request the native passkey prompt once when the phone sign-in page
+// becomes visible. Never auto-register, retry after cancellation, or prompt
+// on a desktop. Browsers that require a gesture retain the manual button.
+const mobileBrowser=navigator.userAgentData?.mobile===true||/Android|iPhone|iPad|iPod/i.test(navigator.userAgent||'');
+function requestPhonePrompt(){
+ if(setup||!mobileBrowser||automaticPromptAttempted||document.visibilityState!=='visible')return;
+ automaticPromptAttempted=true;
+ document.removeEventListener('visibilitychange',requestPhonePrompt);
+ void ceremony(false);
+}
+if(!setup&&mobileBrowser){
+ document.addEventListener('visibilitychange',requestPhonePrompt);
+ requestPhonePrompt();
+}
 </script></body></html>
+
