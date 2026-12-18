@@ -5,3 +5,4 @@ python-dotenv
 httpx
 websocket-client
 pydantic
+webauthn==2.7.0
