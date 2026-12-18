@@ -176,7 +176,10 @@ def reconcile(req:Request):
     return {'status':'IDLE'}
 # Cloud dashboard security
 import secrets
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, RedirectResponse
+from starlette.concurrency import run_in_threadpool
+import phone_auth
+phone_auth.install(app)
 
 @app.middleware("http")
 async def dashboard_security(request, call_next):
@@ -204,7 +207,18 @@ async def dashboard_security(request, call_next):
         except Exception:
             pass
 
+    # The original password path is unchanged. Only exact phone login routes
+    # are public, and passkey enrolment/revocation always requires Basic auth.
+    if not valid and not phone_auth.basic_only(request):
+        if phone_auth.public_route(request):
+            valid = True
+        else:
+            valid = await run_in_threadpool(phone_auth.session_valid, request, username)
+
     if not valid:
+        if phone_auth.mobile_destination(request):
+            return RedirectResponse("/phone-login?next="+request.url.path, status_code=303,
+                                    headers={"Cache-Control":"no-store"})
         return JSONResponse(
             {"detail": "Login required"},
             status_code=401,
@@ -223,4 +237,5 @@ def guard(req):
 
     if req.headers.get("origin") != origin:
         raise HTTPException(403, "Unauthorized origin")
+
 
