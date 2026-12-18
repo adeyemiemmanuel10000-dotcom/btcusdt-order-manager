@@ -1,3 +1,4 @@
+from basket_cleanup import settle
 import os, time, json, re, traceback, uuid, urllib.request, urllib.error
 from pathlib import Path
 from decimal import Decimal
@@ -67,7 +68,10 @@ def worker(c):
         root=f'/v1/trading/accounts/{x[0]}'
         started=time.monotonic()
         for r in rows:
-            check(snap(x),base,c)
+            snapshot=snap(x)
+            if any(r.get('instrument') != c.instrument for r in snapshot['orders']+snapshot['positions']):
+                raise ValueError('Unrelated instrument detected; manual intervention required')
+            check(snapshot,base,c)
             if stop.is_set() or cancel.is_set(): break
             out=write(x,'POST',root+'/orders',r)
             with lock:
@@ -94,35 +98,9 @@ def worker(c):
                 continue
             if stop.is_set() or cancel.is_set():
                 update(status='CLOSING' if stop.is_set() else 'CANCELLING')
-                # Prioritize open exposure, then cancel pending orders.
-                attempted = set()
-                quiet = 0
-                for _ in range(60):
-                    check(s,base,c)
-                    if any(r.get('instrument') != c.instrument for r in s['orders']+s['positions']):
-                        raise ValueError('Unrelated instrument detected; manual intervention required')
-                    positions = [('positions',str(p['position_id'])) for p in s['positions']] if stop.is_set() else []
-                    orders = [('orders',str(o['order_id'])) for o in s['orders']]
-                    targets = positions + orders
-                    fresh = [target for target in targets if target not in attempted]
-                    if fresh:
-                        quiet = 0
-                        kind,ticket = fresh[0]
-                        attempted.add((kind,ticket))
-                        out = write(x,'DELETE',root+'/'+kind+'/'+ticket)
-                        if out['state']!='ACK_ONLY':
-                            raise ValueError('Exit write uncertain; inspect terminal immediately')
-                    elif targets:
-                        quiet = 0
-                        time.sleep(.5)
-                    else:
-                        quiet += 1
-                        if quiet >= 5: break
-                        time.sleep(.5)
-                    s = snap(x)
-                else:
-                    raise ValueError('Remaining exposure; inspect terminal immediately')
                 update(status='VERIFYING')
+                s=settle(lambda: snap(x), lambda method,path: write(x,method,path),
+                         root, c.instrument, stop, lambda snapshot: check(snapshot,base,c))
                 if stop.is_set() or not s['positions']:
                     update(status='RECONCILE',reason='Check terminal and acknowledge before starting another batch'); return
                 cancel.clear(); update(status='MONITORING',stage='Monitoring account')
@@ -161,3 +139,4 @@ def reconcile():
         if not clean(snap(x)): raise HTTPException(409,'Account not empty; use Exness terminal first')
         file.unlink(missing_ok=True); state.clear(); state.update(status='IDLE')
     return {'status':'IDLE'}
+
