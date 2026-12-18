@@ -131,23 +131,35 @@ def worker(c):
                 continue
             if stop.is_set() or cancel.is_set():
                 update(status='CLOSING' if stop.is_set() else 'CANCELLING')
-                # Dedicated account only. Never touch a non-BTCUSDT instrument.
-                for o in s['orders']:
-                    if o.get('instrument')!='BTCUSDT': raise ValueError('Unrelated instrument detected; manual intervention required')
-                    ticket=str(o['order_id']); out=write(x,'DELETE',root+'/orders/'+ticket)
-                    if out['state']!='ACK_ONLY': raise ValueError('Cancellation uncertain; inspect terminal')
-                if stop.is_set():
-                    for p in s['positions']:
-                        if p.get('instrument')!='BTCUSDT': raise ValueError('Unrelated instrument detected; manual intervention required')
-                        out=write(x,'DELETE',root+'/positions/'+str(p['position_id']))
-                        if out['state']!='ACK_ONLY': raise ValueError('Closure uncertain; inspect terminal')
-                # Do not automatically reissue DELETEs or declare final settlement.
-                update(status='VERIFYING'); time.sleep(2)
-                for _ in range(5):
-                    s=snap(x); check(s,base,c)
-                    if s['orders'] or (stop.is_set() and s['positions']): break
-                    time.sleep(1)
-                if s['orders'] or (stop.is_set() and s['positions']): raise ValueError('Remaining or late orders/positions: inspect terminal immediately')
+                # Prioritize open exposure, then cancel pending orders.
+                attempted = set()
+                quiet = 0
+                for _ in range(60):
+                    check(s,base,c)
+                    if any(r.get('instrument') != 'BTCUSDT' for r in s['orders']+s['positions']):
+                        raise ValueError('Unrelated instrument detected; manual intervention required')
+                    positions = [('positions',str(p['position_id'])) for p in s['positions']] if stop.is_set() else []
+                    orders = [('orders',str(o['order_id'])) for o in s['orders']]
+                    targets = positions + orders
+                    fresh = [target for target in targets if target not in attempted]
+                    if fresh:
+                        quiet = 0
+                        kind,ticket = fresh[0]
+                        attempted.add((kind,ticket))
+                        out = write(x,'DELETE',root+'/'+kind+'/'+ticket)
+                        if out['state']!='ACK_ONLY':
+                            raise ValueError('Exit write uncertain; inspect terminal immediately')
+                    elif targets:
+                        quiet = 0
+                        time.sleep(.5)
+                    else:
+                        quiet += 1
+                        if quiet >= 5: break
+                        time.sleep(.5)
+                    s = snap(x)
+                else:
+                    raise ValueError('Remaining exposure; inspect terminal immediately')
+                update(status='VERIFYING')
                 if stop.is_set() or not s['positions']:
                     update(status='RECONCILE',reason='Check terminal and acknowledge before starting another batch'); return
                 cancel.clear(); update(status='MONITORING',stage='Monitoring account')
