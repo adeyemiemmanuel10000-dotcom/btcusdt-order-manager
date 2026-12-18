@@ -1,71 +1,38 @@
-from lot_sizing import Multiplier, lot_size, validate_volumes
-from main_v3 import connect as discover, write as raw_write, Config as BaseConfig
+from basket_cleanup import settle
+from lot_sizing import Multiplier, calculate_lot, validate_volumes
+from main_v3 import connect as discover, stream, write as raw_write, plan, Config as BaseConfig
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse
 from pydantic import Field
-from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR
+from decimal import Decimal
 from pathlib import Path
 from threading import Thread, Lock, Event
 import time, json, os, traceback, re
 from typing import Literal
 from fastapi import HTTPException
+from main_v3 import plan as automatic_plan
 import trader_diagnostic as t
 app=FastAPI(title='Demo basket V7')
 lock=Lock(); stop=Event(); cancel=Event()
 file = Path(os.getenv("APP_DATA_DIR", str(Path(__file__).parent))) / "v4_active.json"
 state={'status':'RECOVERY_REQUIRED' if file.exists() else 'IDLE'}
 class Config(BaseConfig):
-    instrument: str = Field(default="BTCUSDT", pattern=r"^[A-Za-z0-9_.-]{1,40}$")
-    mode: Literal["auto","manual"] = "auto"
-    lot_mode: Literal["normal","sniper"] = "normal"
-    sniper_level: int = Field(default=1, ge=1, le=20, strict=True)
+    instrument: str = Field(default='BTCUSDT', pattern=r'^[A-Za-z0-9_.-]{1,40}$')
     distance: Decimal | None = Field(default=None, gt=0, le=100000000)
     spacing: Decimal = Field(gt=0, le=100000000)
-    buy_start: Decimal | None = Field(default=None, gt=0, le=100000000)
-    sell_start: Decimal | None = Field(default=None, gt=0, le=100000000)
-    sl: Decimal = Field(gt=0, le=10000)
-    tp: Decimal = Field(gt=0, le=10000)
-
-def plan(c, q, conditions):
-    if not q or q.get("instrument") != c.instrument:
-        raise ValueError("No matching quote available")
-    if not isinstance(conditions, dict) or conditions.get("instrument") != c.instrument:
-        raise ValueError("No matching instrument conditions")
-    if conditions.get("trade_mode") == "trading_disabled":
-        raise ValueError("Trading disabled for instrument")
-    digits = int(conditions["point_digits"])
-    if not 0 <= digits <= 10:
-        raise ValueError("Unsupported price precision")
-    unit = Decimal(1).scaleb(-digits)
-    bid, ask = (Decimal(str(q[k])) for k in ("bid", "ask"))
-    if not bid.is_finite() or not ask.is_finite() or not 0 < bid <= ask:
-        raise ValueError("Invalid quote")
-    if c.spacing < unit:
-        raise ValueError("Spacing must be at least one price point")
-    if c.mode == "auto":
-        if c.distance is None or c.distance < unit:
-            raise ValueError("Distance must be at least one price point")
-        buy, sell = ask+c.distance, bid-c.distance
-    else:
-        buy, sell = c.buy_start, c.sell_start
-        if buy is None or sell is None or buy <= ask or not 0 < sell < bid:
-            raise ValueError("Buy Stop must be above Ask and Sell Stop below Bid")
-    rows = []
-    for i in range(c.count):
-        volume = Decimal("0.10") * c.sniper_level if c.lot_mode == "sniper" else lot_size(i,c.multiplier)
-        for side,price,rounding in (("buy",buy+i*c.spacing,ROUND_CEILING),("sell",sell-i*c.spacing,ROUND_FLOOR)):
-            price = price.quantize(unit,rounding=rounding)
-            if price <= 0 or (side=="buy" and price<=ask) or (side=="sell" and price>=bid):
-                raise ValueError("Invalid stop price")
-            rows.append(dict(instrument=c.instrument,side=side,type="stop",volume=str(volume),price=str(price)))
-    validate_volumes(rows,conditions)
-    return rows
+    mode:Literal["auto","manual"]="auto"
+    lot_mode: Literal["normal","sniper"] = "normal"
+    sniper_level: int = Field(default=1, ge=1, le=20, strict=True)
+    buy_start:Decimal|None=None
+    sell_start:Decimal|None=None
+    sl:Decimal=Field(gt=0,le=10000)
+    tp:Decimal=Field(gt=0,le=10000)
 
 def selected_plan(c):
-    # Existing read-only symbol discovery/quote path, explicitly demo only.
-    from main_v8 import Selection, inspect_instrument
-    d = inspect_instrument(Selection(account="demo",instrument=c.instrument),None,internal=True)
-    return d["quote"], plan(c,d["quote"],d["conditions"])
+    from main_v8 import Selection, inspect_instrument, preview_rows
+    d=inspect_instrument(Selection(account='demo',instrument=c.instrument),None,internal=True)
+    rows=preview_rows(c,d['quote'],d['conditions'])
+    return d['quote'], [dict(instrument=c.instrument,side='buy' if r['side']=='Buy Stop' else 'sell',type='stop',price=r['price'],volume=r['volume']) for r in rows]
 
 def guard(req):
     if req.headers.get('origin') not in ('http://127.0.0.1:8003','http://localhost:8003'): raise HTTPException(403,'Local browser only')
@@ -117,12 +84,12 @@ def worker(c):
     try:
         update(stage='Connecting'); x=connect(); update(stage='Reading account'); s=snap(x)
         if not clean(s): raise ValueError('Account must have no orders or positions')
-        base=Decimal(s['account_state']['equity']); update(stage='Reading quote',baseline=str(base)); q,rows=selected_plan(c); update(stage='Planning orders')
-        estimate=None  # Contract sizes and margins vary by instrument.
+        base=Decimal(s['account_state']['equity']); update(stage='Reading quote',baseline=str(base)); q,rows=selected_plan(c)
+        estimate=None
         if base<=0: raise ValueError('Account equity must be positive')
         update(estimated_margin=estimate,planned=len(rows),instrument=c.instrument)
         if file.exists(): raise ValueError('Unresolved previous batch')
-        with file.open('x') as f: json.dump({'baseline':str(base),'sl':str(c.sl),'tp':str(c.tp),'instrument':c.instrument},f); f.flush(); os.fsync(f.fileno())
+        with file.open('x') as f: json.dump({'baseline':str(base),'sl':str(c.sl),'tp':str(c.tp),'instrument':c.instrument,'account_id':x[0]},f); f.flush(); os.fsync(f.fileno())
         update(status='PLACING',stage='Submitting orders',baseline=str(base),results=[],pnl='0')
         root=f'/v1/trading/accounts/{x[0]}'
         started=time.monotonic()
@@ -157,35 +124,9 @@ def worker(c):
                 continue
             if stop.is_set() or cancel.is_set():
                 update(status='CLOSING' if stop.is_set() else 'CANCELLING')
-                # Prioritize open exposure, then cancel pending orders.
-                attempted = set()
-                quiet = 0
-                for _ in range(60):
-                    check(s,base,c)
-                    if any(r.get('instrument') != c.instrument for r in s['orders']+s['positions']):
-                        raise ValueError('Unrelated instrument detected; manual intervention required')
-                    positions = [('positions',str(p['position_id'])) for p in s['positions']] if stop.is_set() else []
-                    orders = [('orders',str(o['order_id'])) for o in s['orders']]
-                    targets = positions + orders
-                    fresh = [target for target in targets if target not in attempted]
-                    if fresh:
-                        quiet = 0
-                        kind,ticket = fresh[0]
-                        attempted.add((kind,ticket))
-                        out = write(x,'DELETE',root+'/'+kind+'/'+ticket)
-                        if out['state']!='ACK_ONLY':
-                            raise ValueError('Exit write uncertain; inspect terminal immediately')
-                    elif targets:
-                        quiet = 0
-                        time.sleep(.5)
-                    else:
-                        quiet += 1
-                        if quiet >= 5: break
-                        time.sleep(.5)
-                    s = snap(x)
-                else:
-                    raise ValueError('Remaining exposure; inspect terminal immediately')
                 update(status='VERIFYING')
+                s=settle(lambda: snap(x), lambda method,path: write(x,method,path),
+                         root, c.instrument, stop, lambda snapshot: check(snapshot,base,c))
                 if stop.is_set() or not s['positions']:
                     update(status='RECONCILE',reason='Check terminal and acknowledge before starting another batch'); return
                 cancel.clear(); update(status='MONITORING',stage='Monitoring account')
@@ -208,7 +149,7 @@ def status():
 def preview(c:Config,req:Request):
     guard(req)
     try:
-        q,rows=selected_plan(c); return {'instrument':c.instrument,'quote':q,'orders':rows,'sl':str(c.sl),'tp':str(c.tp),'lot_mode':c.lot_mode}
+        q,rows=selected_plan(c); return {'quote':q,'orders':rows}
     except ValueError as e: raise HTTPException(400,str(e))
     except Exception: raise HTTPException(502,'Quote or connection failed')
 @app.post('/place')
