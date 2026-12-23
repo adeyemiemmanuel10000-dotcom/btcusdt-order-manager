@@ -1,4 +1,4 @@
-from lot_sizing import Multiplier, calculate_lot, validate_volumes
+from lot_sizing import MAX_ORDERS_PER_SIDE, Multiplier, calculate_lot, validate_volumes
 """V8 phase 1: existing demo engine plus isolated read-only live diagnostics."""
 import re
 from threading import Lock
@@ -133,7 +133,7 @@ class LivePreview(Selection):
     buy_start: Decimal | None = Field(default=None, gt=0, le=100000000)
     sell_start: Decimal | None = Field(default=None, gt=0, le=100000000)
     spacing: Decimal = Field(gt=0, le=100000000)
-    count: int = Field(ge=1, le=10)
+    count: int = Field(ge=1, le=MAX_ORDERS_PER_SIDE)
     sl: Decimal = Field(gt=0, le=10000)
     tp: Decimal = Field(gt=0, le=10000)
 

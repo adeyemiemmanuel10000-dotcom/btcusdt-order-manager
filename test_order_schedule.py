@@ -125,7 +125,7 @@ class ScheduleTest(unittest.TestCase):
         with TestClient(app.app,base_url='https://testserver') as client:
             self.assertEqual(client.get('/schedule/demo').status_code,401)
             self.assertEqual(client.get('/schedule-ui.js').status_code,401)
-            body={'execute_at':self.dt().isoformat(),'config':config(lot_mode='sniper',sniper_level=2),'confirm':True}
+            body={'execute_at':self.dt().isoformat(),'config':config(lot_mode='sniper',sniper_level=2,count=20),'confirm':True}
             self.assertEqual(client.post('/schedule/demo',json=body,headers={'Authorization':AUTH['Authorization']}).status_code,403)
             for account in ('demo','live'):
                 self.assertIn('Schedule Order',client.get('/'+account,headers=AUTH).text)
@@ -134,12 +134,13 @@ class ScheduleTest(unittest.TestCase):
                 self.assertEqual(r.status_code,200,r.text)
                 job=r.json()['schedule']
                 self.assertEqual(job['config']['sniper_level'],2)
+                self.assertEqual(job['config']['count'],20)
                 self.assertEqual(client.post('/schedule/'+account+'/cancel',json={'id':job['id']},headers=AUTH).status_code,200)
             self.assertEqual(client.get('/schedule-ui.js',headers=AUTH).status_code,200)
 
     def test_engine_workers_use_saved_config_and_existing_order_plans(self):
         for account,module,model in [('demo',demo,demo.Config),('live',live,app.LivePlace)]:
-            timing=self.timing_for(account,lot_mode='sniper',sniper_level=3,count=10)
+            timing=self.timing_for(account,lot_mode='sniper',sniper_level=3,count=20)
             c=model.model_validate(sched.read(account)['config'])
             d=market(c.instrument)
             empty={'orders':[],'positions':[],'account_state':{'equity':'1000'}}
@@ -162,7 +163,9 @@ class ScheduleTest(unittest.TestCase):
                         'type':'stop','price':r['price'],'volume':r['volume']} for r in rows])))
                 else: stack.enter_context(patch.object(module,'inspect',return_value=d))
                 module.worker(c,timing)
-            self.assertEqual(len(writes),2*c.count)
+            self.assertEqual(len(writes),40)
+            self.assertEqual(sum(r['side']=='buy' for _,r in writes),20)
+            self.assertEqual(sum(r['side']=='sell' for _,r in writes),20)
             self.assertGreaterEqual(min(t for t,_ in writes),timing.due)
             self.assertEqual({r['volume'] for _,r in writes},{'0.30'})
             self.assertEqual(sched.read(account)['status'],'DISPATCHED')

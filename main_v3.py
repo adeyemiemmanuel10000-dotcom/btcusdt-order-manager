@@ -1,4 +1,4 @@
-from lot_sizing import Multiplier, lot_size, validate_volumes
+from lot_sizing import MAX_ORDERS_PER_SIDE, Multiplier, lot_size, validate_volumes
 from pathlib import Path
 from decimal import Decimal, ROUND_HALF_UP
 from threading import Lock
@@ -53,7 +53,7 @@ class Config(BaseModel):
     multiplier: Multiplier = 1
     distance: Decimal=Field(ge=10,le=10000)
     spacing: Decimal=Field(ge=Decimal('.01'),le=1000)
-    count:int=Field(ge=1,le=10)
+    count:int=Field(ge=1,le=MAX_ORDERS_PER_SIDE)
     confirm:bool=False
     reconciled:bool=False
 
