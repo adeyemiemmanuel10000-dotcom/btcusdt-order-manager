@@ -198,3 +198,13 @@ def live_cancel(req:Request):
 def live_reconcile(req:Request):
     demo.guard(req); return engine.reconcile()
 
+
+
+# Additive schedule routes for both existing account engines.
+import order_schedule
+order_schedule.install(app, demo, engine, LivePlace)
+
+@app.get("/schedule-ui.js")
+def schedule_javascript():
+    from fastapi.responses import Response
+    return Response(Path(__file__).with_name("schedule_ui.js").read_text(encoding="utf8"), media_type="application/javascript")

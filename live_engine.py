@@ -1,4 +1,5 @@
 from basket_cleanup import settle
+from order_schedule import ScheduleAborted
 import os, time, json, re, traceback, uuid, urllib.request, urllib.error
 from pathlib import Path
 from decimal import Decimal
@@ -28,8 +29,12 @@ def plan(c,q,conditions):
         if not lo<=vol<=hi or (vol-lo)%step: raise ValueError('Volume not supported by instrument')
     return [dict(instrument=c.instrument,side='buy' if r['side']=='Buy Stop' else 'sell',type='stop',price=r['price'],volume=r['volume']) for r in rows]
 snap=demo.snap
-def write(c,method,path,data=None):
+def write(c,method,path,data=None,timing=None):
+    if timing: timing.wait_until_due(stop,cancel)
     demo.pace('trade_write',.52)
+    if timing:
+        if not enabled(): raise ValueError('Live execution locked')
+        timing.before_submit(stop,cancel)
     a,k,p,h=c; body=json.dumps(data,separators=(',',':')).encode() if data is not None else b''
     i='live-'+uuid.uuid4().hex; ts=int(t.time.time()*1000)
     payload=json.dumps(dict(api_key=k,idempotency_key=i,timestamp=ts,sign_version=1,method=method,path=path,body_hash=t.b64url(t.hashlib.sha256(body).digest())),separators=(',',':')).encode()
@@ -54,16 +59,20 @@ def check(s,base,c):
     if v<=-c.sl or v>=c.tp: stop.set(); update(reason='Basket threshold reached')
     return v
 
-def worker(c):
+def worker(c, timing=None):
+    marker_created=False
     try:
         update(stage='Connecting'); x=connect(); update(stage='Reading account'); s=snap(x)
         if not clean(s): raise ValueError('Account must have no orders or positions')
-        base=Decimal(s['account_state']['equity']); update(stage='Reading quote',baseline=str(base)); d=inspect(c); update(stage='Planning orders'); rows=plan(c,d['quote'],d['conditions'])
+        base=Decimal(s['account_state']['equity']); update(stage='Reading quote',baseline=str(base))
+        if timing: timing.before_quote(stop,cancel)
+        d=inspect(c); update(stage='Planning orders'); rows=plan(c,d['quote'],d['conditions'])
         estimate=None
         if base<=0: raise ValueError('Account equity must be positive')
         update(planned=len(rows))
         if file.exists(): raise ValueError('Unresolved previous batch')
         with file.open('x') as f: json.dump({'baseline':str(base),'sl':str(c.sl),'tp':str(c.tp),'instrument':c.instrument,'account_id':x[0]},f); f.flush(); os.fsync(f.fileno())
+        marker_created=True
         update(status='PLACING',stage='Submitting orders',baseline=str(base),results=[],pnl='0')
         root=f'/v1/trading/accounts/{x[0]}'
         started=time.monotonic()
@@ -72,8 +81,13 @@ def worker(c):
             if any(r.get('instrument') != c.instrument for r in snapshot['orders']+snapshot['positions']):
                 raise ValueError('Unrelated instrument detected; manual intervention required')
             check(snapshot,base,c)
-            if stop.is_set() or cancel.is_set(): break
-            out=write(x,'POST',root+'/orders',r)
+            if timing and not timing.dispatched:
+                if not clean(snapshot): raise ValueError('Account must still be empty')
+                out=write(x,'POST',root+'/orders',r,timing=timing)
+                started=timing.started_monotonic
+            else:
+                if stop.is_set() or cancel.is_set(): break
+                out=write(x,'POST',root+'/orders',r)
             with lock:
                 state['results'].append({**r,**out})
                 state['submission_seconds']=round(time.monotonic()-started,3)
@@ -105,7 +119,14 @@ def worker(c):
                     update(status='RECONCILE',reason='Check terminal and acknowledge before starting another batch'); return
                 cancel.clear(); update(status='MONITORING',stage='Monitoring account')
             time.sleep(.5)
+    except ScheduleAborted:
+        if marker_created: file.unlink(missing_ok=True)
+        with lock:
+            state.clear(); state.update(status='IDLE',reason='Schedule ended before submission')
     except Exception as e:
+        if timing and not timing.dispatched:
+            timing.fail('Preparation failed; no scheduled order submitted')
+            if marker_created: file.unlink(missing_ok=True)
         # Print stack locations without credentials or arbitrary exception text.
         traceback.print_tb(e.__traceback__)
         detail=type(e).__name__
@@ -117,14 +138,14 @@ def worker(c):
 
 def status():
     with lock: return {**json.loads(json.dumps(state)), 'enabled':enabled()}
-def start(c):
+def start(c,timing=None):
     if not enabled(): raise HTTPException(403,'Live execution locked')
     if not c.confirm: raise HTTPException(400,'Explicit confirmation required')
     with lock:
         if state['status'] not in ('IDLE','ERROR') or file.exists(): raise HTTPException(409,'Existing basket or recovery required')
         if not folder.is_dir(): raise HTTPException(503,'Persistent storage unavailable')
         stop.clear(); cancel.clear(); state.clear(); state.update(status='STARTING',instrument=c.instrument)
-    Thread(target=worker,args=(c,),daemon=True).start()
+    Thread(target=worker,args=(c,timing) if timing else (c,),daemon=True).start()
     return {'status':'STARTING'}
 def command(action):
     with lock:
@@ -139,4 +160,5 @@ def reconcile():
         if not clean(snap(x)): raise HTTPException(409,'Account not empty; use Exness terminal first')
         file.unlink(missing_ok=True); state.clear(); state.update(status='IDLE')
     return {'status':'IDLE'}
+
 
