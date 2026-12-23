@@ -4,10 +4,14 @@
   const panel = e('schedulePanel'), account = panel.dataset.account;
   const url = '/schedule/' + account;
   let record = null, clockOffset = 0, busy = false, reachable = false;
+  let clockSynced = false, dateEdited = false, timeEdited = false, timeInitialized = false;
   const active = () => record && ['SCHEDULED', 'PREPARING'].includes(record.status);
   // Mask the time field without requiring a colon key on mobile.
-  const timeInput = e('scheduleTime');
+  const timeInput = e('scheduleTime'), dateInput = e('scheduleDate'), zoneInput = e('scheduleZone');
+  dateInput.addEventListener('input', () => { dateEdited = true; });
+  dateInput.addEventListener('change', () => { dateEdited = true; });
   timeInput.addEventListener('input', event => {
+    timeEdited = true;
     const raw = timeInput.value;
     const caret = timeInput.selectionStart ?? raw.length;
     const digits = raw.replace(/[^0-9]/g, '').slice(0, 6);
@@ -33,6 +37,22 @@
   function localTime(ms, offset) {
     return new Date(ms + offset * 3600000).toISOString().slice(0, 19).replace('T', ' ');
   }
+  // Use today's date in the selected zone, not the device's calendar zone.
+  // Refresh only untouched dates; a manually chosen day is never overwritten.
+  function defaultDate() {
+    if (!dateEdited) dateInput.value = localTime(Date.now() + clockOffset, Number(zoneInput.value)).slice(0,10);
+  }
+  function defaultTime(refresh = false) {
+    if (timeEdited || (timeInitialized && !refresh)) return;
+    const next = localTime(Date.now() + clockOffset + 60000, Number(zoneInput.value));
+    // Retain the existing +1 minute suggestion unless it would cross midnight.
+    timeInput.value = next.slice(0,10) === dateInput.value ? next.slice(11) : '';
+    timeInitialized = true;
+  }
+  zoneInput.addEventListener('change', () => {
+    defaultDate();
+    if (!panel.hidden) defaultTime(true);
+  });
   function update() {
     const now = Date.now() + clockOffset;
     e('scheduleCancel').disabled = busy || !reachable || !active();
@@ -63,6 +83,9 @@
     record = data.schedule; clockOffset = Number(data.server_now) * 1000 - Date.now();
     reachable = true;
     if (record && (!previous || previous.id !== record.id)) panel.hidden = false;
+    defaultDate();
+    if (!panel.hidden) defaultTime(!clockSynced);
+    clockSynced = true;
     update();
   }
   async function poll() {
@@ -77,9 +100,9 @@
   }
   e('scheduleToggle').onclick = () => {
     panel.hidden = !panel.hidden;
-    if (!panel.hidden && !e('scheduleDate').value) {
-      const t = localTime(Date.now() + clockOffset + 60000, Number(e('scheduleZone').value));
-      e('scheduleDate').value = t.slice(0,10); e('scheduleTime').value = t.slice(11);
+    if (!panel.hidden) {
+      defaultDate();
+      defaultTime();
     }
   };
   e('scheduleSave').onclick = async () => {
@@ -118,5 +141,6 @@
     } catch (err) { e('scheduleMessage').textContent = err.message + ' — verify status.'; }
     finally { busy = false; update(); }
   };
+  defaultDate();
   poll();
 })();

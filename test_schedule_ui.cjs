@@ -5,7 +5,7 @@ const vm = require('node:vm');
 const nodes = new Map();
 const get = id => {
   if (!nodes.has(id)) nodes.set(id, {
-    value:'', selectionStart:0, dataset:{account:'demo'},
+    value:id==='scheduleZone'?'0':'', selectionStart:0, dataset:{account:'demo'}, hidden:id==='schedulePanel',
     addEventListener(name,listener){this[name]=listener;},
     setSelectionRange(start,end){this.selectionStart=start; this.selectionEnd=end;}
   });
