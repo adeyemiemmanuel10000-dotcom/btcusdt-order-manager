@@ -10,6 +10,7 @@ import trader_diagnostic as t
 import websocket
 app=FastAPI(title='BTCUSDT Demo V3')
 lock=Lock()
+journal_lock=Lock()
 log=Path(__file__).with_name('demo_v3_journal.jsonl')
 
 def connect():
@@ -33,17 +34,21 @@ def stream(c,kind,event):
         raise ValueError('No matching stream message')
     finally: w.close()
 
-def write(c,method,path,data=None):
+def write(c,method,path,data=None,*,before_send=None,timeout=20):
     a,k,p,h=c; body=json.dumps(data,separators=(',',':')).encode() if data is not None else b''
     i='demo-'+uuid.uuid4().hex; ts=int(t.time.time()*1000)
     payload=json.dumps(dict(api_key=k,idempotency_key=i,timestamp=ts,sign_version=1,method=method,path=path,body_hash=t.b64url(t.hashlib.sha256(body).digest())),separators=(',',':')).encode()
     headers={'EXN-API-KEY':k,'EXN-IDEMPOTENCY-KEY':i,'EXN-TIMESTAMP':str(ts),'EXN-SIGN-VERSION':'1','EXN-DATA':t.b64url(payload),'EXN-SIGN':t.b64url(p.sign(payload)),'Content-Type':'application/json'}
     def record(x):
-        with log.open('a',encoding='utf8') as f: f.write(json.dumps(x)+'\n'); f.flush()
+        with journal_lock, log.open('a',encoding='utf8') as f: f.write(json.dumps(x)+'\n'); f.flush()
     record({'reference':i,'method':method,'data':data,'state':'SUBMITTING'})
+    if before_send is not None:
+        try: before_send()
+        except Exception:
+            record({'reference':i,'state':'NOT_SUBMITTED'}); raise
     try:
         q=urllib.request.Request(h+path,data=body if data is not None else None,headers=headers,method=method)
-        with urllib.request.build_opener(t.NoRedirect).open(q,timeout=20) as res:
+        with urllib.request.build_opener(t.NoRedirect).open(q,timeout=timeout) as res:
             r=json.loads(res.read() or b'{}'); out={'state':'ACK_ONLY','http':res.status,'operation':r.get('operation_id'),'reference':i}
     except urllib.error.HTTPError as e: out={'state':'HTTP_ERROR_RECONCILE','http':e.code,'reference':i}
     except Exception: out={'state':'UNKNOWN_RECONCILE','reference':i}

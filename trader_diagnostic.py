@@ -89,7 +89,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
         return None
 
-def get_json(host: str, path_with_query: str, api_key: str, key: Ed25519PrivateKey) -> dict:
+def get_json(host: str, path_with_query: str, api_key: str, key: Ed25519PrivateKey, *, timeout=20) -> dict:
     request = urllib.request.Request(
         host + path_with_query,
         headers=signed_get_headers(api_key, key, path_with_query),
@@ -97,7 +97,7 @@ def get_json(host: str, path_with_query: str, api_key: str, key: Ed25519PrivateK
     )
     opener = urllib.request.build_opener(NoRedirect)
     try:
-        with opener.open(request, timeout=20) as response:
+        with opener.open(request, timeout=timeout) as response:
             return json.load(response)
     except urllib.error.HTTPError as error:
         code = "Unavailable"
@@ -159,3 +159,4 @@ if __name__ == "__main__":
     except Exception as error:
         print(f"\nConnection test failed: {error}")
         raise SystemExit(1)
+
