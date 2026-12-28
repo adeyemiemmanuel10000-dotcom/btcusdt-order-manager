@@ -25,7 +25,7 @@ class ScheduleTest(unittest.TestCase):
         self.tmp=self.stack.enter_context(TemporaryDirectory())
         self.stack.enter_context(patch.dict(os.environ,{'APP_DATA_DIR':self.tmp,
             'APP_USERNAME':'test','APP_PASSWORD':'test','APP_ORIGIN':'https://testserver',
-            'ENABLE_LIVE_TRADING':'YES','TOM_DEMO_SUBMISSION_MODE':'legacy','TOM_LIVE_SUBMISSION_MODE':'legacy'}))
+            'ENABLE_LIVE_TRADING':'YES','TOM_DEMO_SUBMISSION_MODE':'legacy','TOM_LIVE_SUBMISSION_MODE':'legacy','TOM_DEMO_CANCEL_MODE':'legacy','TOM_LIVE_CANCEL_MODE':'legacy'}))
         for module in (demo,live):
             self.stack.enter_context(patch.object(module,'state',{'status':'IDLE'}))
             self.stack.enter_context(patch.object(module,'file',Path(self.tmp)/(module.__name__+'.json')))
