@@ -1,5 +1,6 @@
 from basket_cleanup import settle
 import fast_submission as fast
+import fast_cleanup
 from order_schedule import ScheduleAborted
 import os, time, json, re, traceback, uuid, urllib.request, urllib.error
 from pathlib import Path
@@ -30,7 +31,11 @@ def plan(c,q,conditions):
         if not lo<=vol<=hi or (vol-lo)%step: raise ValueError('Volume not supported by instrument')
     return [dict(instrument=c.instrument,side='buy' if r['side']=='Buy Stop' else 'sell',type='stop',price=r['price'],volume=r['volume']) for r in rows]
 snap=demo.snap
-def write(c,method,path,data=None,timing=None,*,before_send=None):
+def write(c,method,path,data=None,timing=None,*,before_send=None,cleanup=False):
+    if cleanup:
+        prefix=f'/v1/trading/accounts/{c[0]}/orders/'
+        if method!='DELETE' or timing or before_send is None or not path.startswith(prefix) or not path[len(prefix):].isdigit():
+            raise ValueError('Invalid pending cancellation target')
     if timing: timing.wait_until_due(stop,cancel)
     if before_send is None: demo.pace('trade_write',.52)
     if timing and before_send is None:
@@ -45,10 +50,10 @@ def write(c,method,path,data=None,timing=None,*,before_send=None):
     record({'reference':i,'method':method,'data':data,'state':'SUBMITTING'})
     if before_send is not None:
         try:
-            if not enabled(): raise fast.SubmissionAborted()
+            if not cleanup and not enabled(): raise fast.SubmissionAborted()
             before_send()
             if timing: timing.before_submit(stop,cancel)
-            elif stop.is_set() or cancel.is_set(): raise fast.SubmissionAborted()
+            elif not cleanup and (stop.is_set() or cancel.is_set()): raise fast.SubmissionAborted()
         except Exception:
             record({'reference':i,'state':'NOT_SUBMITTED'}); raise
     try:
@@ -58,6 +63,9 @@ def write(c,method,path,data=None,timing=None,*,before_send=None):
     except urllib.error.HTTPError as e: out={'state':'HTTP_ERROR_RECONCILE','http':e.code,'reference':i}
     except Exception: out={'state':'UNKNOWN_RECONCILE','reference':i}
     record(out); return out
+
+def cancel_pending_fast(x,path,gate):
+    return write(x,'DELETE',path,before_send=gate,cleanup=True)
 
 def update(**kw):
     with lock: state.update(kw)
@@ -137,8 +145,14 @@ def worker(c, timing=None):
             if stop.is_set() or cancel.is_set():
                 update(status='CLOSING' if stop.is_set() else 'CANCELLING')
                 update(status='VERIFYING')
-                s=settle(lambda: snap(x), lambda method,path: write(x,method,path),
-                         root, c.instrument, stop, lambda snapshot: check(snapshot,base,c))
+                if fast_cleanup.enabled('live'):
+                    s=fast_cleanup.settle_fast(lambda: snap(x,timeout=fast.SNAPSHOT_TIMEOUT),
+                         lambda method,path: write(x,method,path),
+                         lambda path,gate: cancel_pending_fast(x,path,gate),
+                         root, c.instrument, stop, lambda snapshot: check(snapshot,base,c),update=update)
+                else:
+                    s=settle(lambda: snap(x), lambda method,path: write(x,method,path),
+                             root, c.instrument, stop, lambda snapshot: check(snapshot,base,c))
                 if stop.is_set() or not s['positions']:
                     update(status='RECONCILE',reason='Check terminal and acknowledge before starting another batch'); return
                 cancel.clear(); update(status='MONITORING',stage='Monitoring account')
@@ -161,7 +175,7 @@ def worker(c, timing=None):
 
 
 def status():
-    with lock: return {**json.loads(json.dumps(state)), 'enabled':enabled(), 'submission_mode':'fast' if fast.enabled('live') else 'legacy'}
+    with lock: return {**json.loads(json.dumps(state)), 'enabled':enabled(), 'submission_mode':'fast' if fast.enabled('live') else 'legacy', 'cancellation_mode':'fast' if fast_cleanup.enabled('live') else 'legacy'}
 def start(c,timing=None):
     if not enabled(): raise HTTPException(403,'Live execution locked')
     if not c.confirm: raise HTTPException(400,'Explicit confirmation required')

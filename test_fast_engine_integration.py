@@ -21,7 +21,7 @@ class FastEngineIntegration(unittest.TestCase):
             for scheduled in (False,True):
                 with self.subTest(account=account,scheduled=scheduled), ExitStack() as stack:
                     tmp=stack.enter_context(TemporaryDirectory())
-                    stack.enter_context(patch.dict(os.environ,{'TOM_DEMO_SUBMISSION_MODE':'fast','TOM_LIVE_SUBMISSION_MODE':'fast','ENABLE_LIVE_TRADING':'YES'}))
+                    stack.enter_context(patch.dict(os.environ,{'TOM_DEMO_SUBMISSION_MODE':'fast','TOM_LIVE_SUBMISSION_MODE':'fast','ENABLE_LIVE_TRADING':'YES','TOM_DEMO_CANCEL_MODE':'legacy','TOM_LIVE_CANCEL_MODE':'legacy'}))
                     c=model(**config(count=15,lot_mode='sniper',sniper_level=1,confirm=True))
                     empty={'orders':[],'positions':[],'account_state':{'equity':'1000'}}
                     stack.enter_context(patch.object(mod,'state',{'status':'IDLE'}))
