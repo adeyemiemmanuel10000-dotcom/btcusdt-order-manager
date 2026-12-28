@@ -1,4 +1,5 @@
 from basket_cleanup import settle
+import fast_submission as fast
 from order_schedule import ScheduleAborted
 from lot_sizing import Multiplier, calculate_lot, validate_volumes
 from main_v3 import connect as discover, stream, write as raw_write, plan, Config as BaseConfig
@@ -64,16 +65,23 @@ def connect():
             discovery_after=time.monotonic()+60
             raise
 
-def write(x,method,path,data=None,timing=None):
+def write(x,method,path,data=None,timing=None,*,before_send=None):
+    if before_send is not None:
+        if timing: timing.wait_until_due(stop,cancel)
+        def gate():
+            before_send()
+            if timing: timing.before_submit(stop,cancel)
+            elif stop.is_set() or cancel.is_set(): raise fast.SubmissionAborted()
+        return raw_write(x,method,path,data,before_send=gate,timeout=fast.WRITE_TIMEOUT)
     if timing: timing.wait_until_due(stop,cancel)
     pace('trade_write',.52)
     if timing: timing.before_submit(stop,cancel)
     return raw_write(x,method,path,data)
 
-def snap(x):
+def snap(x,*,timeout=20):
     a,k,p,h=x
     pace("snapshot",.55)
-    return t.get_json(h,f'/v1/trading/accounts/{a}/snapshot',k,p)
+    return t.get_json(h,f'/v1/trading/accounts/{a}/snapshot',k,p,timeout=timeout)
 def update(**kw):
     with lock: state.update(kw)
 def clean(s): return not s['orders'] and not s['positions']
@@ -99,32 +107,47 @@ def worker(c, timing=None):
         marker_created=True
         update(status='PLACING',stage='Submitting orders',baseline=str(base),results=[],pnl='0')
         root=f'/v1/trading/accounts/{x[0]}'
-        started=time.monotonic()
-        for r in rows:
-            snapshot=snap(x)
-            if any(r.get('instrument') != c.instrument for r in snapshot['orders']+snapshot['positions']):
-                raise ValueError('Unrelated instrument detected; manual intervention required')
-            check(snapshot,base,c)
-            if timing and not timing.dispatched:
-                if not clean(snapshot): raise ValueError('Account must still be empty')
-                out=write(x,'POST',root+'/orders',r,timing=timing)
-                started=timing.started_monotonic
-            else:
-                if stop.is_set() or cancel.is_set(): break
-                out=write(x,'POST',root+'/orders',r)
-            with lock:
-                state['results'].append({**r,**out})
-                state['submission_seconds']=round(time.monotonic()-started,3)
-                state['acknowledged']=sum(v['state']=='ACK_ONLY' for v in state['results'])
-                state['rejected']=sum(v['state']=='HTTP_ERROR_RECONCILE' and v.get('http') in (400,422) for v in state['results'])
-                state['uncertain']=len(state['results'])-state['acknowledged']-state['rejected']
-            if out['state']=='HTTP_ERROR_RECONCILE' and out.get('http') in (400, 422):
-                update(reason='Order rejected; continuing remaining submissions')
-                continue
-            if out['state']!='ACK_ONLY':
-                update(reason='Uncertain or systemic failure; further submissions paused. Monitoring existing trades.')
-                if out.get('http')==429: time.sleep(2)
-                break
+        if fast.enabled('demo'):
+            def validate(snapshot, first):
+                if any(r.get('instrument') != c.instrument for r in snapshot['orders']+snapshot['positions']):
+                    raise ValueError('Unrelated instrument detected; manual intervention required')
+                check(snapshot,base,c)
+                if first and not clean(snapshot): raise ValueError('Account must still be empty')
+            def record(results,seconds):
+                update(results=results,submission_seconds=seconds,
+                       acknowledged=sum(v['state']=='ACK_ONLY' for v in results),
+                       rejected=sum(v['state']=='HTTP_ERROR_RECONCILE' and v.get('http') in (400,422) for v in results),
+                       uncertain=sum(v['state']!='ACK_ONLY' and not (v['state']=='HTTP_ERROR_RECONCILE' and v.get('http') in (400,422)) for v in results))
+            fast.dispatch(rows, snapshot=lambda: snap(x,timeout=fast.SNAPSHOT_TIMEOUT), validate=validate,
+                          send=lambda r,gate,t: write(x,'POST',root+'/orders',r,timing=t,before_send=gate),
+                          record=record,update=update,stop=stop,cancel=cancel,timing=timing)
+        else:
+            started=time.monotonic()
+            for r in rows:
+                snapshot=snap(x)
+                if any(r.get('instrument') != c.instrument for r in snapshot['orders']+snapshot['positions']):
+                    raise ValueError('Unrelated instrument detected; manual intervention required')
+                check(snapshot,base,c)
+                if timing and not timing.dispatched:
+                    if not clean(snapshot): raise ValueError('Account must still be empty')
+                    out=write(x,'POST',root+'/orders',r,timing=timing)
+                    started=timing.started_monotonic
+                else:
+                    if stop.is_set() or cancel.is_set(): break
+                    out=write(x,'POST',root+'/orders',r)
+                with lock:
+                    state['results'].append({**r,**out})
+                    state['submission_seconds']=round(time.monotonic()-started,3)
+                    state['acknowledged']=sum(v['state']=='ACK_ONLY' for v in state['results'])
+                    state['rejected']=sum(v['state']=='HTTP_ERROR_RECONCILE' and v.get('http') in (400,422) for v in state['results'])
+                    state['uncertain']=len(state['results'])-state['acknowledged']-state['rejected']
+                if out['state']=='HTTP_ERROR_RECONCILE' and out.get('http') in (400, 422):
+                    update(reason='Order rejected; continuing remaining submissions')
+                    continue
+                if out['state']!='ACK_ONLY':
+                    update(reason='Uncertain or systemic failure; further submissions paused. Monitoring existing trades.')
+                    if out.get('http')==429: time.sleep(2)
+                    break
         update(status='MONITORING',stage='Monitoring account')
         # Keep monitoring even if initial snapshots are empty: ACKs can arrive late.
         while True:
@@ -163,7 +186,7 @@ def worker(c, timing=None):
 def home(): return Path(__file__).with_name('index_v7.html').read_text(encoding='utf8')
 @app.get('/status')
 def status():
-    with lock: return json.loads(json.dumps(state))
+    with lock: return {**json.loads(json.dumps(state)), 'submission_mode':'fast' if fast.enabled('demo') else 'legacy'}
 @app.post('/preview')
 def preview(c:Config,req:Request):
     guard(req)
