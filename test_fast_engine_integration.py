@@ -30,6 +30,7 @@ class FastEngineIntegration(unittest.TestCase):
                     stack.enter_context(patch.object(mod,'cancel',Event()))
                     stack.enter_context(patch.object(mod,'connect',return_value=('123',None,None,None)))
                     stack.enter_context(patch.object(mod,'snap',return_value=empty))
+                    stack.enter_context(patch.object(mod,'cancellation_fast',return_value=False))
                     settle=stack.enter_context(patch.object(mod,'settle',return_value=empty))
                     m=market(c.instrument)
                     if account=='demo':

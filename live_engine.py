@@ -1,4 +1,4 @@
-from basket_cleanup import settle
+from basket_cleanup import settle, settle_fast, fast_enabled as cancellation_fast
 import fast_submission as fast
 from order_schedule import ScheduleAborted
 import os, time, json, re, traceback, uuid, urllib.request, urllib.error
@@ -45,10 +45,10 @@ def write(c,method,path,data=None,timing=None,*,before_send=None):
     record({'reference':i,'method':method,'data':data,'state':'SUBMITTING'})
     if before_send is not None:
         try:
-            if not enabled(): raise fast.SubmissionAborted()
+            if method == 'POST' and not enabled(): raise fast.SubmissionAborted()
             before_send()
             if timing: timing.before_submit(stop,cancel)
-            elif stop.is_set() or cancel.is_set(): raise fast.SubmissionAborted()
+            elif method == 'POST' and (stop.is_set() or cancel.is_set()): raise fast.SubmissionAborted()
         except Exception:
             record({'reference':i,'state':'NOT_SUBMITTED'}); raise
     try:
@@ -137,8 +137,17 @@ def worker(c, timing=None):
             if stop.is_set() or cancel.is_set():
                 update(status='CLOSING' if stop.is_set() else 'CANCELLING')
                 update(status='VERIFYING')
-                s=settle(lambda: snap(x), lambda method,path: write(x,method,path),
-                         root, c.instrument, stop, lambda snapshot: check(snapshot,base,c))
+                if cancellation_fast('live'):
+                    update(cancellation_acknowledged=0, cancellation_seconds=0,
+                           cancellation_verified_seconds=None)
+                    s=settle_fast(lambda: snap(x,timeout=fast.SNAPSHOT_TIMEOUT),
+                                  lambda method,path: write(x,method,path),
+                                  lambda method,path,gate: write(x,method,path,before_send=gate),
+                                  root, c.instrument, stop,
+                                  lambda snapshot: check(snapshot,base,c), update=update)
+                else:
+                    s=settle(lambda: snap(x), lambda method,path: write(x,method,path),
+                             root, c.instrument, stop, lambda snapshot: check(snapshot,base,c))
                 if stop.is_set() or not s['positions']:
                     update(status='RECONCILE',reason='Check terminal and acknowledge before starting another batch'); return
                 cancel.clear(); update(status='MONITORING',stage='Monitoring account')
@@ -161,7 +170,7 @@ def worker(c, timing=None):
 
 
 def status():
-    with lock: return {**json.loads(json.dumps(state)), 'enabled':enabled(), 'submission_mode':'fast' if fast.enabled('live') else 'legacy'}
+    with lock: return {**json.loads(json.dumps(state)), 'enabled':enabled(), 'submission_mode':'fast' if fast.enabled('live') else 'legacy', 'cancellation_mode':'fast' if cancellation_fast('live') else 'legacy'}
 def start(c,timing=None):
     if not enabled(): raise HTTPException(403,'Live execution locked')
     if not c.confirm: raise HTTPException(400,'Explicit confirmation required')

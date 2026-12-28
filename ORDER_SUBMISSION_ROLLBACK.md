@@ -22,3 +22,28 @@
 4. Never re-send unknown orders automatically. Check Exness terminal and reconcile any recovery marker before starting another basket.
 
 The 8-second target is an engineering target, not guaranteed execution or broker confirmation. Use Demo to measure acknowledged, rejected, uncertain, and actual pending order counts before opting Live in.
+
+## Fast pending cancellation candidate — 2026-12-28
+- Based on fddf9dae, the last successful production commit. Keep the existing
+  0.28-second submission engine and all plan, schedule, lot-sizing and account
+  guards unchanged.
+- Demo cancellation defaults to fast. For Live cancellation, retain legacy
+  until measured Demo validation; then set TOM_LIVE_CANCELLATION_MODE=fast
+  during an idle maintenance window. To revert cancellation independently, set
+  TOM_DEMO_CANCELLATION_MODE=legacy and TOM_LIVE_CANCELLATION_MODE=legacy.
+- Only pending cancellation is paced at 0.28 seconds with at most two
+  in-flight writes; active positions still close and settle first on a basket
+  exit. The independent account monitor stops new cancels on stale/failing
+  snapshots, unrelated instruments, uncertain writes, or newly detected
+  positions during a basket exit. Already-started writes drain; no blind
+  retries. Cancel-only continues to leave open positions intact, unless the
+  pre-existing basket threshold escalates to a total exit.
+- Status cards distinguish cancellation ACK count, time from first cancellation
+  start to final response, and verified cleanup duration (including five
+  quiet snapshots). A broker acceptance is not proof of cancellation.
+- Local fake-broker timing at actual 0.28s pacing: thirty pending cancel ACKs
+  in 8.244 seconds, zero remaining, 10.782 seconds through final verification.
+  This is **simulated**, not measured against the Exness Demo or Live broker.
+- Validate on Demo after confirming both accounts have no orders, positions,
+  baskets, or active schedules. Actual trading operations must be initiated by
+  the owner. Do not restart production while a basket needs protection.

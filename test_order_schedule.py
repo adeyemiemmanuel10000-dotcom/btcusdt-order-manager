@@ -156,6 +156,7 @@ class ScheduleTest(unittest.TestCase):
                 stack.enter_context(patch.object(module,'snap',return_value=empty))
                 stack.enter_context(patch.object(module,'write',side_effect=fake_write))
                 stack.enter_context(patch.object(module,'settle',return_value=empty))
+                stack.enter_context(patch.object(module,'cancellation_fast',return_value=False))
                 if account=='demo':
                     rows=app.preview_rows(c,d['quote'],d['conditions'])
                     stack.enter_context(patch.object(module,'selected_plan',return_value=(d['quote'],[{
