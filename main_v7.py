@@ -1,5 +1,6 @@
 from basket_cleanup import settle
 import fast_submission as fast
+import fast_cleanup
 from order_schedule import ScheduleAborted
 from lot_sizing import Multiplier, calculate_lot, validate_volumes
 from main_v3 import connect as discover, stream, write as raw_write, plan, Config as BaseConfig
@@ -77,6 +78,12 @@ def write(x,method,path,data=None,timing=None,*,before_send=None):
     pace('trade_write',.52)
     if timing: timing.before_submit(stop,cancel)
     return raw_write(x,method,path,data)
+
+def cancel_pending_fast(x,path,gate):
+    prefix=f'/v1/trading/accounts/{x[0]}/orders/'
+    if not path.startswith(prefix) or not path[len(prefix):].isdigit():
+        raise ValueError('Invalid pending cancellation target')
+    return raw_write(x,'DELETE',path,before_send=gate,timeout=fast.WRITE_TIMEOUT)
 
 def snap(x,*,timeout=20):
     a,k,p,h=x
@@ -160,8 +167,14 @@ def worker(c, timing=None):
             if stop.is_set() or cancel.is_set():
                 update(status='CLOSING' if stop.is_set() else 'CANCELLING')
                 update(status='VERIFYING')
-                s=settle(lambda: snap(x), lambda method,path: write(x,method,path),
-                         root, c.instrument, stop, lambda snapshot: check(snapshot,base,c))
+                if fast_cleanup.enabled('demo'):
+                    s=fast_cleanup.settle_fast(lambda: snap(x,timeout=fast.SNAPSHOT_TIMEOUT),
+                         lambda method,path: write(x,method,path),
+                         lambda path,gate: cancel_pending_fast(x,path,gate),
+                         root, c.instrument, stop, lambda snapshot: check(snapshot,base,c),update=update)
+                else:
+                    s=settle(lambda: snap(x), lambda method,path: write(x,method,path),
+                             root, c.instrument, stop, lambda snapshot: check(snapshot,base,c))
                 if stop.is_set() or not s['positions']:
                     update(status='RECONCILE',reason='Check terminal and acknowledge before starting another batch'); return
                 cancel.clear(); update(status='MONITORING',stage='Monitoring account')
@@ -186,7 +199,7 @@ def worker(c, timing=None):
 def home(): return Path(__file__).with_name('index_v7.html').read_text(encoding='utf8')
 @app.get('/status')
 def status():
-    with lock: return {**json.loads(json.dumps(state)), 'submission_mode':'fast' if fast.enabled('demo') else 'legacy'}
+    with lock: return {**json.loads(json.dumps(state)), 'submission_mode':'fast' if fast.enabled('demo') else 'legacy', 'cancellation_mode':'fast' if fast_cleanup.enabled('demo') else 'legacy'}
 @app.post('/preview')
 def preview(c:Config,req:Request):
     guard(req)
